@@ -642,6 +642,63 @@ def shelf_import_focus(binary, fixture, root):
         smoke.check_diagnostics(root)
 
 
+def shelf_escape_unloaded(binary, fixture, root):
+    """Escape from a search before it is shown, with the shelf scrolled to
+    books the read thread would no longer give, leaves the arrow keys
+    working (#138)."""
+    root.mkdir()
+    env = environment(root, EBOOK_BROWSE_OPEN_DELAY_MS="4000")
+    subprocess.run([fixture, root / "data/ebook-manager", "20000"], check=True, env=env)
+    settings = root / "config/ebook-manager/settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"view": "shelf"}))
+    log = root / "app-stderr.log"
+
+    def opened(count):
+        deadline = time.monotonic() + 30
+        while log.read_text().count("browse-open-delay") < count:
+            assert time.monotonic() < deadline, f"the read thread did not open view {count}"
+            time.sleep(POLL)
+
+    proc = smoke.launch_app(binary, env)
+    try:
+        body = find("Bookshelf")
+        find("Book ", "table cell", contains=True, parent=body)
+        wid = focus("Ebook Manager")
+
+        def focused():
+            for n in walk(body):
+                if n.get_role_name() == "table cell":
+                    n.clear_cache()
+                    if n.get_state_set().contains(Atspi.StateType.FOCUSED):
+                        return n.get_name()
+            return None
+
+        smoke.search("atlas")
+        # From here the read thread holds the search while the shelf still shows the library.
+        opened(2)
+        smoke.xd("mousemove", "--window", wid, 300, 400, "click", "--repeat", 80, "--delay", 5, 5)
+        time.sleep(0.5)
+        key("Escape")
+        opened(3)
+        time.sleep(5)
+        key("Home")
+        deadline = time.monotonic() + 5
+        while not focused():
+            assert time.monotonic() < deadline, "Home focused no spine after Escape over unloaded books"
+            time.sleep(POLL)
+        first = focused()
+        key("Right")
+        deadline = time.monotonic() + 5
+        while focused() in (None, first):
+            assert time.monotonic() < deadline, "Right did not move shelf focus after Escape"
+            time.sleep(POLL)
+        print("PASS Escape from a search over unloaded spines leaves Home and Right working", flush=True)
+    finally:
+        stop(proc)
+        smoke.check_diagnostics(root)
+
+
 def shelf_import_above(binary, fixture, root):
     root.mkdir()
     env = environment(root, EBOOK_SHELF_REFRESH_TRACE="1")
@@ -710,6 +767,7 @@ def run(binary, fixture, root):
     subprocess.run(
         [fixture, root / "data/ebook-manager", str(BOOKS)], check=True, env=env
     )
+    shelf_escape_unloaded(binary, fixture, root / "shelf-escape-unloaded")
     shelf_import_above(binary, fixture, root / "shelf-refresh")
     shelf_import_focus(binary, fixture, root / "shelf-import-focus")
     shelf_run(binary, root)

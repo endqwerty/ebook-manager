@@ -343,11 +343,14 @@ impl Shelf {
     }
 
     pub fn focus_books(&self) {
-        if self
-            .widget
-            .root()
-            .and_then(|r| r.focus())
-            .is_some_and(|w| w.is_ancestor(&self.widget))
+        let canvas_holds_nothing =
+            self.state.canvas.is_focus() && self.state.model.parked_focus().is_none();
+        if !canvas_holds_nothing
+            && self
+                .widget
+                .root()
+                .and_then(|r| r.focus())
+                .is_some_and(|w| w.is_ancestor(&self.widget))
         {
             return;
         }
