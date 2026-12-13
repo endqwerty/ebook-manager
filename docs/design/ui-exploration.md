@@ -42,8 +42,10 @@ told where the gaps are, finds them more often than a person writing tests.
   [#150](https://github.com/endqwerty/ebook-manager/issues/150), the Menu key
   on GTK 4.24, is one: the explorer checks that Menu opens a menu, but on CI's
   GTK it will not see that bug.
-- Destroying windows other than the library window. Only that case has a
-  specified outcome (the app saves the place and ends with status 0).
+- Destroying windows other than the library window. The outcome is specified
+  only for the library window with a reader open or opening: the app saves
+  the place and ends with status 0
+  ([Reading an EPUB](epub-reading.md)).
 - The macOS app, the reader's page contents (covered by
   `apps/desktop/tests/view.rs`), and shrinking a failure to its shortest
   sequence. See [Later](#later).
@@ -73,13 +75,17 @@ needs.
 ## A run
 
 1. **Library.** In a fresh `mktemp -d` home, the `fixture` binary makes a
-   catalogue of 5,000 books. The run then imports, through the file chooser,
-   the EPUBs `smoke.py` already builds: a readable one, one that cannot be
-   opened and the locked ones. Exports go to a separate empty folder, never
-   the import folder.
-2. **Delay.** The seed picks the open delay for the whole run: none (a third
-   of runs), 600 ms, or 6,000 ms. The long one outlasts two actions, so an
-   action can land inside the gap and a second one after it.
+   catalogue of 20,000 books, the size the #138 regression step in
+   `scale.py` uses. The run then imports, through the file chooser, the EPUBs
+   `smoke.py` already builds: a readable one, one that cannot be opened and
+   the locked ones. Exports go to a separate empty folder, never the import
+   folder. The settings file starts the seed's choice of view, the shelf in
+   half of runs. Setup ends when the import report closes, and the run's
+   clock starts there.
+2. **Delay.** The seed picks the open delay for the whole run: none, 600 ms
+   or 6,000 ms, a third of runs each, unless `--delay` names one. The long
+   one outlasts two actions, so an action can land inside the gap and a
+   second one after it.
 3. **Steps.** Until the step or time limit: read the screen, pick an action,
    send it, wait for the screen to settle, check the properties.
 4. **A failure** writes a record. If it matches a known open bug, the run
@@ -94,8 +100,14 @@ has focus or its text is not empty.
 
 The screen has **settled** when two full AT-SPI reads 100 ms apart give the
 same focused element, the same open windows and the same names on the
-visible cells, or after 2 seconds. The driver never waits for the read
-thread. A run whose screen does not settle within 2 seconds three steps in a
+visible cells, or after 2 seconds. Before an action the driver never waits
+for the read thread, so actions can land inside a held open.
+
+Checks are different. The driver tails the app's output for
+`browse-open-delay`, and a view is **shown** once the open delay plus 1
+second has passed since the last such line. A property that presses a key or
+reads focus first waits until every held view is shown, so it sees the
+state the reader would be left in, not one the app is about to repair. A run whose screen does not settle within 2 seconds three steps in a
 row fails "the screen settles", because a screen that keeps changing hides
 other failures.
 
@@ -108,10 +120,16 @@ rare by chance:
 | Screen | Actions, with heavier ones first |
 |---|---|
 | Search open | Escape (heavy), a wheel burst (heavy), typing more, Down, Return |
-| Library | Typing a word (opens the search), a wheel burst, Ctrl+Shift+A, arrows, Home, End, Page Up and Down, Return, Menu, Ctrl+A, Ctrl+1 to Ctrl+4, a click on a book, Ctrl+D, Ctrl+Shift+O, F2, Ctrl+W, a window resize, destroying the window (rare) |
-| Reader | Arrows, Page Up and Down, Space, Home, End, the contents, the text settings, Back to library, the close button |
+| Library | Typing a word (opens the search), a wheel burst, Ctrl+Shift+A, arrows, Home, End, Page Up and Down, Return, Menu, Ctrl+A, Ctrl+1 to Ctrl+4, a click on a book, Ctrl+D, Ctrl+Shift+O, F2, Ctrl+W, Ctrl+Q, a window resize, "open and destroy" (rare) |
+| Reader | Arrows, Page Up and Down, Space, Home, End, the contents, the text settings, Back to library, the close button, destroying the library window (rare) |
 | Dialog or menu | Its buttons, Escape, Return, Tab |
-| File chooser | The import folder, the export folder, an empty folder, cancel |
+| File chooser titled "Choose a folder of EPUBs" | The import folder, an empty folder, cancel |
+| File chooser titled "Choose an export folder" | The export folder, cancel |
+
+"Open and destroy" is one compound action: Return on a book, then, after 0
+to 300 ms, destroying the library window. The two never have a settle wait
+between them, which is the order
+[#140](https://github.com/endqwerty/ebook-manager/issues/140) needed.
 
 A **wheel burst** is 1, 5, 40 or 80 notches sent 5 ms apart over the books.
 Large bursts reach books that have not loaded. **Typed words** are ASCII
@@ -122,17 +140,19 @@ Before the first app run, `explore.py --simulate` walks the same chooser over
 abstract screens to predict how often a run of a given length meets the #138
 order: shelf view, no single selected book, a search opened, a burst and
 Escape inside one long delay. The weights are tuned until ten runs are
-expected to meet it at least five times.
+expected to meet it at least five times. The simulation models a step's
+time (the action, then the settle wait) and the Home presses that checks
+add, which scroll the view back to the top.
 
 ### Properties
 
 | Property | When it is checked | Evidence |
 |---|---|---|
-| No crash | After every step | No new `coredumpctl` record for the app, its helper or its web processes, and the app did not end by a signal |
+| No crash | After every step | No new `coredumpctl` record at all (sandboxed web processes have process IDs the driver cannot match), and the app did not end by a signal |
 | Ends only when asked | After every step | The app is running, or it exited 0 right after Ctrl+W, Ctrl+Q or destroying the library window |
-| No X error and no GTK critical | After every step | Nothing new in the app's output fails `smoke.check_diagnostics`. Each window destruction runs inside `expected_output` for GDK's destroyed-window warning |
-| Keys reach the books | After a step that leaves the library active with the search closed, when no book cell shows focus | The driver presses Home and records it as a step. A book cell must show focus within 2 seconds, unless the view says it has no books |
-| Focus is visible | After an arrow, Home, End or Page key in the grid, list or table view | The focused book's bounds lie inside the scrolled area |
+| No X error and no GTK critical | After every step | Nothing in the app's output since the last step fails the patterns of `smoke.check_diagnostics`. The driver keeps its own offset into the log, because that function scans the whole file. Each window destruction runs inside `expected_output` with `smoke.DESTROYED_WINDOW_WARNING`, and a failure matched as a known bug is added to `smoke.EXPECTED`, so the final check in `smoke.desktop` does not fail on it |
+| Keys reach the books | After a step that leaves the library active with the search closed, when no book cell shows focus, once every held view is shown | The driver presses Home and records it as a check press. A book cell must show focus within 2 seconds, unless the view says it has no books |
+| Focus is visible | After an arrow, Home, End or Page key in the grid, list or table view, once every held view is shown | The focused book's bounds lie inside the scrolled area |
 | Menu opens a menu | After Menu with a book focused | A menu appears within 2 seconds |
 | Nothing left behind | After every step | No reader web process outlives its reader window by more than 10 seconds, and no helper outlives the app |
 | The screen settles | After every step | See [Reading the screen](#reading-the-screen) |
@@ -151,19 +171,24 @@ Matching it would mean repeating the app's search in the driver.
 
 A failure writes a folder named by seed and step:
 
-- `actions.jsonl`: one line per step, with what `xdotool` was sent (keys,
+- `actions.jsonl`: one line per input, with what `xdotool` was sent (keys,
   text, or a click or wheel at a point relative to the window), the window it
-  went to by role and title, the screen it was chosen on, and the time since
-  the library window first appeared.
+  went to by role and title, the screen it was chosen on, the time since
+  setup ended, and its kind: an action, a check press, or a restart of the
+  app.
 - `screen.png`: a screenshot of the private display after the failing step.
 - `app-stderr.log`: the app's output.
 - `failure.json`: the property, its evidence, the seed, the open delay and
   the last 20 steps.
 
-`explore.py --replay <folder or .jsonl>` builds a fresh library with the same
-seed and delay and sends the same inputs at the same times after the library
-window appears. A timing bug may not come back on replay, so the replay
-reports whether the property failed again.
+`explore.py --replay <folder or .jsonl>` runs the same setup with the same
+seed and delay, then sends every recorded input, check presses included, at
+its recorded time after setup ended, and restarts the app where the record
+says it was restarted. Replay runs the property checks but sends no check
+presses of its own, so the record alone decides what the app receives. A
+hand-written record is a list of inputs with times. A timing bug may not
+come back on replay, so the replay reports whether the property failed
+again.
 
 ### Known bugs
 
@@ -176,8 +201,11 @@ run at the same step. An entry is removed when its issue closes.
 
 **In CI.** `explore.yml` runs daily on `main` and on demand, on GitHub's
 Ubuntu runner, for 20 minutes, with the seed taken from the run number. It
-installs `check.yml`'s packages plus `systemd-coredump`, so crashes of every
-process are recorded. It builds the app with `make install` and the fixture
+installs `check.yml`'s packages plus `systemd-coredump`, and fails at once
+unless `/proc/sys/kernel/core_pattern` then names `systemd-coredump`, so
+crashes of every process are recorded. A manual run takes `workflow_dispatch`
+inputs for the seeds, the minutes per run and the open delay, and can be
+dispatched on any branch. It builds the app with `make install` and the fixture
 with `cargo build --release --locked -p ebook-library --features fixture --bin
 fixture`, as `check.yml` does. It uploads failure records as an artifact kept
 7 days. The records hold only generated books, so they are safe in a public
@@ -215,8 +243,9 @@ In order, each before the next is built:
    randomness.
 2. **The simulation.** `--simulate` predicts the #138 order at least five
    times in ten 10-minute runs.
-3. **The acceptance check.** On the same reverted build in CI, ten 10-minute
-   runs with seeds 1 to 10 find "keys reach the books" failing at least once.
+3. **The acceptance check.** On the same reverted build, pushed to a branch
+   and dispatched with seeds 1 to 10, 10 minutes each and `--delay 6000`,
+   the runs find "keys reach the books" failing at least once.
    If none do, the weights or the delay are wrong, and they are tuned before
    the daily job is turned on.
 4. **Noise.** Ten runs on current `main` raise no failure that a person then
