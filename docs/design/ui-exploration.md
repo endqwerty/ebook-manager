@@ -8,7 +8,7 @@ shelf shows books by their spines ([LIB-28 and LIB-29](../requirements/01-librar
 ## Problem
 
 The smoke and scale checks in `apps/desktop/tests/` follow paths someone wrote
-down. The bugs that slipped past them came from orders nobody wrote down:
+down. Two bugs that slipped past them came from orders nobody wrote down:
 
 - Escape from a search that the read thread had opened but the shelf had not
   shown yet, while scrolled to books that had not loaded, left the arrow keys
@@ -16,164 +16,224 @@ down. The bugs that slipped past them came from orders nobody wrote down:
 - Destroying the library window while a book opened freed a pixmap that was
   never made, and an X error ended the app
   ([#140](https://github.com/endqwerty/ebook-manager/issues/140)).
-- On GTK 4.24 the Menu key opens nothing on a spine focused after imports
-  ([#150](https://github.com/endqwerty/ebook-manager/issues/150)).
 
-Each needed two or three things to happen in a particular order. A person
-writing tests rarely thinks of that order. A program trying many orders
-will.
+Each needed two or three things in a particular order and, for #138, inside a
+gap of a fraction of a second. A program that tries many orders, and that is
+told where the gaps are, finds them more often than a person writing tests.
 
 ## Goals
 
 - Take long runs of seeded random actions against the real app, the way a
-  person with a keyboard and mouse would, and check after every action that
+  person with a keyboard and mouse would, and check after each one that
   nothing has gone wrong.
-- Name what "wrong" means as properties a script can check, each with the
-  evidence it reads.
-- Save every failure so it can be read and run again: the seed, the actions
-  with their timings, a screenshot and the app's output.
-- Find #138 on the commit before its fix within the run's time limit. That is
+- Name what "wrong" means as properties a script can check without false
+  failures on current `main`, each with the evidence it reads.
+- Save every failure so it can be read and run again.
+- Find #138 when its fix is reverted, within the run's time limit. That is
   the acceptance check for the first version.
-- Run on a schedule in CI and on demand on a developer's machine, without
-  crash notices on the desktop.
+- Run on a schedule in CI, where a crash raises no notice on anyone's desktop.
 
 ## Non-goals
 
 - Replacing the scripted checks. They stay the gate for every pull request.
-- Checking that results are right in detail, such as sort order or metadata.
-  The scripted checks and unit tests own that. The explorer checks things
-  that must hold whatever the reader did.
-- The macOS app. The same idea applies, but it needs its own driver
-  (Accessibility and XCUITest), and is a later issue.
-- Exploring the reader's page contents. The reader is a web view, and its
-  page is covered by `apps/desktop/tests/view.rs`. The explorer treats the
-  reader window as one more window with keys and buttons.
-- Shrinking a failure to its shortest sequence in the first version. See
-  [Later](#later).
+- Checking that results are right in detail, such as sort order, search
+  matches or the book count. The scripted checks and unit tests own that.
+- Bugs that need a newer GTK than CI's Ubuntu has.
+  [#150](https://github.com/endqwerty/ebook-manager/issues/150), the Menu key
+  on GTK 4.24, is one: the explorer checks that Menu opens a menu, but on CI's
+  GTK it will not see that bug.
+- Destroying windows other than the library window. Only that case has a
+  specified outcome (the app saves the place and ends with status 0).
+- The macOS app, the reader's page contents (covered by
+  `apps/desktop/tests/view.rs`), and shrinking a failure to its shortest
+  sequence. See [Later](#later).
 
-## How a run works
+## Pieces
 
-`apps/desktop/tests/explore.py` builds on `smoke.py`, which already starts the
-app under a private X server and a private D-Bus session, reads the screen
-through AT-SPI and acts with `xdotool`. A run:
+| File | What it holds |
+|---|---|
+| `apps/desktop/tests/explore.py` | The driver: library setup, screen reading, action choice, properties, records, `--replay` |
+| `apps/desktop/tests/explore/escape-unloaded.jsonl` | A hand-written record of the #138 sequence, the first thing replayed |
+| `.github/workflows/explore.yml` | The daily job |
+| `apps/desktop/README.md` | A section on running and reading the explorer |
 
-1. Makes a library in a fresh `mktemp -d` home: a generated catalogue of
-   about 5,000 books from the `fixture` binary, plus a handful of real EPUBs
-   copied in by import. They include one that cannot be opened, one with a
-   locked scheme and one with a long chapter, so the reader paths are
-   reachable.
-2. Starts the app with the test switches that widen timing gaps.
-   `EBOOK_BROWSE_OPEN_DELAY_MS` already holds each opened view. The first
-   version adds `EBOOK_BROWSE_PAGE_DELAY_MS` beside it in
-   `apps/desktop/src/browse/worker.rs`, to hold each page the same way. A run
-   picks each delay from its seed: none, short or long, so the gaps that hid
-   #138 are open often, but not always.
-3. Repeats until the step or time limit: reads what is on screen, picks an
-   action that fits it, acts, waits for the app to go idle or 2 seconds, and
-   checks the properties.
-4. Stops at the first property that fails, saves the record, and ends the app.
+The driver builds on `smoke.py`: `private_session` and `desktop` for the
+private X server and D-Bus session at 1100×800, `environment` and
+`launch_app` to start the app, `walk` and `find` to read AT-SPI, `xd`, `key`
+and `type_text` to act, and `expected_output` and `check_diagnostics` for the
+app's output. It does not copy those files' comment style.
+
+The app needs no new test switch. `EBOOK_BROWSE_OPEN_DELAY_MS`, added with
+the #138 fix, already holds each opened view on the read thread and prints
+`browse-open-delay` when it starts holding one. A page delay is left out on
+purpose: pages of a replaced view already come back empty, and holding every
+page on the only read thread slows every search without opening the gap #138
+needs.
+
+## A run
+
+1. **Library.** In a fresh `mktemp -d` home, the `fixture` binary makes a
+   catalogue of 5,000 books. The run then imports, through the file chooser,
+   the EPUBs `smoke.py` already builds: a readable one, one that cannot be
+   opened and the locked ones. Exports go to a separate empty folder, never
+   the import folder.
+2. **Delay.** The seed picks the open delay for the whole run: none (a third
+   of runs), 600 ms, or 6,000 ms. The long one outlasts two actions, so an
+   action can land inside the gap and a second one after it.
+3. **Steps.** Until the step or time limit: read the screen, pick an action,
+   send it, wait for the screen to settle, check the properties.
+4. **A failure** writes a record. If it matches a known open bug, the run
+   restarts the app on the same library and goes on. Otherwise it stops.
+
+### Reading the screen
+
+The driver asks `xdotool getactivewindow` which window is active and maps its
+title and AT-SPI role to one of: library, search open in the library, reader,
+dialog, menu, file chooser. A search is open when the library's search entry
+has focus or its text is not empty.
+
+The screen has **settled** when two full AT-SPI reads 100 ms apart give the
+same focused element, the same open windows and the same names on the
+visible cells, or after 2 seconds. The driver never waits for the read
+thread. A run whose screen does not settle within 2 seconds three steps in a
+row fails "the screen settles", because a screen that keeps changing hides
+other failures.
 
 ### Choosing an action
 
-The driver reads which windows are open (library, reader, import report,
-dialogs, file chooser) and which has focus, then picks from the actions that
-make sense there. Weights are fixed in the script, so a seed always gives the
-same choices for the same screens.
+A seeded `random.Random` picks from the actions for the current screen, with
+weights that depend on that screen. The weights favour the orders that are
+rare by chance:
 
-| Where | Actions |
+| Screen | Actions, with heavier ones first |
 |---|---|
-| Library | Arrow keys, Home, End, Page Up and Down, Return, Escape, Menu, Ctrl+A, Ctrl+Shift+A, Ctrl+1 to Ctrl+4 (views), Ctrl+F and typed words, the wheel over the books, a click on a book or on empty space, Ctrl+D (export), Ctrl+Shift+O (import a folder), resize the window |
-| Reader | Arrow keys, Page Up and Down, Space, Home, End, the contents, text settings, Back to library, the close button |
+| Search open | Escape (heavy), a wheel burst (heavy), typing more, Down, Return |
+| Library | Typing a word (opens the search), a wheel burst, Ctrl+Shift+A, arrows, Home, End, Page Up and Down, Return, Menu, Ctrl+A, Ctrl+1 to Ctrl+4, a click on a book, Ctrl+D, Ctrl+Shift+O, F2, Ctrl+W, a window resize, destroying the window (rare) |
+| Reader | Arrows, Page Up and Down, Space, Home, End, the contents, the text settings, Back to library, the close button |
 | Dialog or menu | Its buttons, Escape, Return, Tab |
-| File chooser | A prepared folder of EPUBs, an empty folder, cancel |
-| Anywhere, rarely | Destroy the focused window from outside with `xdotool windowclose`, as a window manager would |
+| File chooser | The import folder, the export folder, an empty folder, cancel |
 
-Typed words come from the generated titles, so a search sometimes matches
-nothing, sometimes one book and sometimes thousands. When an action ends the
-app on purpose (destroying the library window), the run checks that it ended
-cleanly and starts it again on the same library.
+A **wheel burst** is 1, 5, 40 or 80 notches sent 5 ms apart over the books.
+Large bursts reach books that have not loaded. **Typed words** are ASCII
+words from the fixture's titles, or a nonsense word that matches nothing, so
+`xdotool` needs no key remapping.
+
+Before the first app run, `explore.py --simulate` walks the same chooser over
+abstract screens to predict how often a run of a given length meets the #138
+order: shelf view, no single selected book, a search opened, a burst and
+Escape inside one long delay. The weights are tuned until ten runs are
+expected to meet it at least five times.
 
 ### Properties
 
-Each is checked after every action. "The app" means the desktop process and
-the helper and web processes it started.
+| Property | When it is checked | Evidence |
+|---|---|---|
+| No crash | After every step | No new `coredumpctl` record for the app, its helper or its web processes, and the app did not end by a signal |
+| Ends only when asked | After every step | The app is running, or it exited 0 right after Ctrl+W, Ctrl+Q or destroying the library window |
+| No X error and no GTK critical | After every step | Nothing new in the app's output fails `smoke.check_diagnostics`. Each window destruction runs inside `expected_output` for GDK's destroyed-window warning |
+| Keys reach the books | After a step that leaves the library active with the search closed, when no book cell shows focus | The driver presses Home and records it as a step. A book cell must show focus within 2 seconds, unless the view says it has no books |
+| Focus is visible | After an arrow, Home, End or Page key in the grid, list or table view | The focused book's bounds lie inside the scrolled area |
+| Menu opens a menu | After Menu with a book focused | A menu appears within 2 seconds |
+| Nothing left behind | After every step | No reader web process outlives its reader window by more than 10 seconds, and no helper outlives the app |
+| The screen settles | After every step | See [Reading the screen](#reading-the-screen) |
 
-| Property | Evidence |
-|---|---|
-| No crash | `coredumpctl list` gains no record for an app process, and the app did not end by a signal |
-| Ends only when asked | The app is running, or it exited 0 after the run closed or destroyed the library window |
-| No X error and no GTK critical | Nothing new in the app's output matches the patterns in `smoke.check_diagnostics`, with its allow-list |
-| Keys reach the books | When the library window is active and nothing else in it has focus, a book has keyboard focus within 2 seconds, or the view says it has no books |
-| Focus is visible | The focused book's bounds lie inside the scrolled area, after the app goes idle |
-| The count matches | The count label agrees with the library's catalogue for the current search, read from SQLite with a read-only connection |
-| Nothing left behind | No reader web process outlives its reader window by more than 10 seconds, and no helper outlives the app |
+"Keys reach the books" presses a key rather than reading focus alone. After a
+long wheel scroll, the shelf moves focus to its canvas and keeps the book it
+came from, and the keys still work. #138 left the same canvas focus with no
+book kept. AT-SPI shows both as no focused cell, so only a key press tells
+them apart.
 
-A property that cannot be read, because AT-SPI times out or the screen is
-mid-change, is read again until the 2-second idle limit, then counts as a
-failure of "the app goes idle". That keeps a slow read from passing silently.
+The book count is not a property. A view keeps the count it opened with,
+refreshes at most once a second and lags further behind during an import.
+Matching it would mean repeating the app's search in the driver.
 
 ### Records
 
-A failure writes a folder named by run and seed:
+A failure writes a folder named by seed and step:
 
-- `actions.jsonl`: one line per action with its name, arguments, the window it
-  was sent to, and the time since the run began.
-- `screen.png`: a screenshot of the private display after the failing action.
+- `actions.jsonl`: one line per step, with what `xdotool` was sent (keys,
+  text, or a click or wheel at a point relative to the window), the window it
+  went to by role and title, the screen it was chosen on, and the time since
+  the library window first appeared.
+- `screen.png`: a screenshot of the private display after the failing step.
 - `app-stderr.log`: the app's output.
-- `failure.json`: the property, its evidence and the last 20 actions.
+- `failure.json`: the property, its evidence, the seed, the open delay and
+  the last 20 steps.
 
-`explore.py --replay <folder>` starts a fresh library with the same seed and
-delays, and sends the same actions at the same times. A timing bug may not
-come back on replay, so the replay reports whether the property failed again.
-The record is evidence either way.
+`explore.py --replay <folder or .jsonl>` builds a fresh library with the same
+seed and delay and sends the same inputs at the same times after the library
+window appears. A timing bug may not come back on replay, so the replay
+reports whether the property failed again.
+
+### Known bugs
+
+`explore/known.json` lists open bugs by issue number, property and a pattern
+in the evidence. A failure that matches one is recorded and counted, and the
+run restarts the app and goes on, so one known bug does not end every daily
+run at the same step. An entry is removed when its issue closes.
 
 ## Where it runs
 
-- **On a developer's machine:** `apps/desktop/tests/explore.py <binary>
-  <fixture> --minutes 10 --seed <n>`, always inside the private session. Per
-  the crash rule, it counts `coredumpctl` lines before and after, and a run
-  that adds one stops and says so. The explorer destroys windows on purpose,
-  so a desktop that would show crash notices for the app never sees its
-  windows: they live on the private display.
-- **In CI:** a new workflow, `explore.yml`, runs daily on `main` and on
-  demand, on GitHub's Ubuntu runner, for 20 minutes, with the seed taken from
-  the run number. It uploads failure records as a private artifact kept 7
-  days. It does not run on pull requests: its result depends on the seed, and
-  a pull request's gate should not.
+**In CI.** `explore.yml` runs daily on `main` and on demand, on GitHub's
+Ubuntu runner, for 20 minutes, with the seed taken from the run number. It
+installs `check.yml`'s packages plus `systemd-coredump`, so crashes of every
+process are recorded. It builds the app with `make install` and the fixture
+with `cargo build --release --locked -p ebook-library --features fixture --bin
+fixture`, as `check.yml` does. It uploads failure records as an artifact kept
+7 days. The records hold only generated books, so they are safe in a public
+repository. It does not run on pull requests: its result depends on the seed.
+
+**On a developer's machine, only replays.** A crash raises a notice from the
+host's core-dump handler whatever display the app drew on, and the project's
+crash rule rules out loops that may crash on the desktop. So `explore.py`
+runs a random search only when `CI` is set. Locally it replays one record at
+a time, which counts as a single probe under that rule, and it counts
+`coredumpctl` lines before and after.
 
 ### Reporting
 
-Mainworthy's exploration intake accepts Bombadil's browser searches only. The
-explorer reports the way Mainworthy's own Bombadil job does: a JUnit file
-with one test case per property, failed when that property failed. It goes
-to a separate Mainworthy project, so a red exploration does not hold the
-`ebook-manager` gate. When the project's URL, name and token are not set, the
-step reports nothing and says so. Creating that project and its pipeline
-token needs an instance admin. That is the one step this design leaves to the
-operator.
+Mainworthy's exploration intake accepts browser searches only. The job writes
+a JUnit file with one test case per property, failed when the property
+failed and not matched as known, and reports it with `mainworthy report`. It
+does not read a gate. It reports to a separate Mainworthy project, so a red
+exploration does not hold the `ebook-manager` gate, using repository
+variables `MAINWORTHY_EXPLORE_URL` and `MAINWORTHY_EXPLORE_PROJECT` and secret
+`MAINWORTHY_EXPLORE_TOKEN`. When any is missing, the step reports nothing and
+says so. Creating that project and its pipeline token needs an instance
+admin. When it is created, its expiry date goes in AGENTS.md beside the
+existing token's.
 
-## What could show this is wrong
+## Checking the design
 
-- **The acceptance check.** On `1d42b0a`, the last `main` before the #138
-  fix, ten 10-minute runs with seeds 1 to 10 should find "keys reach the
-  books" failing at least once. If none do, the action weights or the delays
-  are wrong, and they are tuned before anything else is built on them.
-- **Noise.** If more than one run in ten on current `main` fails a property
-  that a person then finds is not a bug, the property's evidence is too weak
-  and is fixed before the daily job is turned on. A noisy explorer gets
-  ignored.
-- **Cost.** If a 20-minute run reaches fewer than 1,000 actions on the CI
-  runner, the idle wait is too long and the explorer covers too little to be
-  worth a daily job.
+In order, each before the next is built:
+
+1. **The record replays.** On current `main` with only the `focus_books`
+   change from [#155](https://github.com/endqwerty/ebook-manager/pull/155)
+   reverted, replaying `explore/escape-unloaded.jsonl` with a 6,000 ms delay
+   fails "keys reach the books" in 3 of 3 replays. On current `main` it passes
+   3 of 3. This proves the inputs, records, delay and property before any
+   randomness.
+2. **The simulation.** `--simulate` predicts the #138 order at least five
+   times in ten 10-minute runs.
+3. **The acceptance check.** On the same reverted build in CI, ten 10-minute
+   runs with seeds 1 to 10 find "keys reach the books" failing at least once.
+   If none do, the weights or the delay are wrong, and they are tuned before
+   the daily job is turned on.
+4. **Noise.** Ten runs on current `main` raise no failure that a person then
+   finds is not a bug. A noisy explorer gets ignored.
+5. **Cost.** A 20-minute run reaches at least 600 steps on the CI runner. If
+   it reaches fewer, the settle wait is too long for the explorer to cover
+   enough.
 
 ## Later
 
-- Shrinking: replay shorter prefixes and drop actions one at a time while the
-  property still fails, as delta debugging does, to hand a person the
-  shortest record.
+- Shrinking: replay shorter prefixes and drop steps one at a time while the
+  property still fails, to hand a person the shortest record.
+- Destroying the reader, dialogs and the file chooser, once their outcome is
+  specified.
+- An app test switch that turns fatal signals into an ordinary exit, as the
+  reader helper does, so random searches can also run locally.
 - The macOS app, through its own driver.
 - Property tests for the Rust core with `proptest`, such as recovery after an
   interrupted publication and browse ranks after random edits. They are
   cheaper than the explorer and can run on every pull request.
-- Reporting through Mainworthy's exploration intake, if it gains a format for
-  desktop walks.
