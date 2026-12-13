@@ -147,6 +147,21 @@ fn digest(r: &mut impl Read) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// A forked child holds a copy of every lock its parent had open until it
+/// execs, which on macOS waits for a loop over every descriptor number.
+fn take_lock(lock: &File) -> std::result::Result<(), fs::TryLockError> {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    loop {
+        match lock.try_lock() {
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < PATIENCE => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+}
+
 pub struct Library {
     keys: sortkey::Keys,
     db: Connection,
@@ -180,7 +195,7 @@ impl Library {
             .create(true)
             .truncate(false)
             .open(lock_path)?;
-        lock.try_lock().context("library is already open")?;
+        take_lock(&lock).context("library is already open")?;
         for name in [
             "library.sqlite",
             "library.sqlite-journal",

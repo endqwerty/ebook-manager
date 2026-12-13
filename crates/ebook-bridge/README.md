@@ -81,7 +81,8 @@ Survey runs in both places, matching the Linux desktop shell:
 ## Side effects
 
 - Creates and locks `<directory>/library.lock`, `<directory>/library.sqlite`,
-  `<directory>/portable/` and `<directory>/cache/thumbs/`.
+  `<directory>/portable/` and `<directory>/cache/thumbs/`. Opening a library
+  that another handle holds waits up to two seconds for its lock, then fails.
 - Keeps staged files on disk in the system temporary directory while an import
   awaits review. The in-memory token table owns the files until the review is
   settled, skipped, discarded or dropped.
