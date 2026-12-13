@@ -84,4 +84,6 @@ shared core, native shells and distribution choices. The [model roadmap](docs/de
 lists the fixtures to run before committing to the rest of the schema.
 [Reading an EPUB](docs/design/epub-reading.md) says how a chapter is drawn and
 where untrusted book content stops. [Protected books](docs/design/protected-books.md)
-says how a locked EPUB is recognised, kept and explained.
+says how a locked EPUB is recognised, kept and explained. [Exploring the desktop app at random](docs/design/ui-exploration.md)
+says how seeded random actions and properties look for bugs the scripted
+checks miss.
