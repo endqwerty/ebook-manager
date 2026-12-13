@@ -235,7 +235,12 @@ error handler would end the process with status 1
 ([#122](https://github.com/endqwerty/ebook-manager/issues/122)).
 `apps/desktop/src/x11_errors.rs` keeps a filter in front of whatever
 handler is set, which ignores those two errors when they name one of the
-app's own toplevel windows and passes every other error on. GDK sets its
+app's own toplevel windows and passes every other error on. Cairo's X11
+backend also makes pixmaps for the window as it paints. One asked for after
+the window is gone is never made, and its later free gets `BadPixmap` on
+`FreePixmap` ([#140](https://github.com/endqwerty/ebook-manager/issues/140)),
+so the filter ignores that error too: freeing a pixmap that does not exist
+changes nothing on the server. GDK sets its
 own handler again each time it opens an error trap, and that one ends the
 process for an error from a request made before the trap, so the
 executable provides `XSetErrorHandler` itself and every library's call
@@ -243,7 +248,8 @@ reaches it. `tests/x11_errors.rs` destroys a window with `xdotool` and sets
 its title before the main loop runs again, once alone and once with a GDK
 error trap open while the error is read: without the filter, or with the
 filter installed once in front of GDK's handler, GDK ends the test with
-status 1.
+status 1. Another test asks for a pixmap on the destroyed window and frees
+it; without the pixmap rule it ends with `BadPixmap` and status 1.
 
 The last three rows are one trial each, made by hand with
 `smoke.py --ending`, a reader open on a real chapter, and the core-dump

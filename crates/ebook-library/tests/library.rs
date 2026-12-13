@@ -767,3 +767,37 @@ fn a_pending_import_reports_what_it_committed() -> Result<()> {
     ));
     Ok(())
 }
+
+fn hold_lock(dir: &Path) -> fs::File {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.canonicalize().unwrap().join("library.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    lock
+}
+
+#[test]
+fn open_waits_out_a_lock_held_briefly_by_another_handle() -> Result<()> {
+    let d = tempdir()?;
+    drop(Library::open(d.path())?);
+    let held = hold_lock(d.path());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    Library::open(d.path())?;
+    release.join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn open_refuses_a_library_that_stays_open() -> Result<()> {
+    let d = tempdir()?;
+    let _open = Library::open(d.path())?;
+    let started = std::time::Instant::now();
+    let error = Library::open(d.path()).err().expect("a second open fails");
+    assert!(format!("{error:#}").contains("library is already open"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    Ok(())
+}
