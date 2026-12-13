@@ -8,10 +8,13 @@ mod x11_errors;
 use gtk::{gdk, glib, glib::translate::ToGlibPtr, prelude::*};
 use gtk4 as gtk;
 use libtest_mimic::{Arguments, Failed, Trial};
+use std::ffi::{CStr, c_int, c_uint, c_ulong, c_void};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 unsafe extern "C" {
+    fn gdk_x11_display_get_xdisplay(display: *mut gdk::ffi::GdkDisplay) -> *mut c_void;
+    fn gdk_x11_surface_get_xid(surface: *mut gdk::ffi::GdkSurface) -> c_ulong;
     fn gdk_x11_display_error_trap_push(display: *mut gdk::ffi::GdkDisplay);
     fn gdk_x11_display_error_trap_pop_ignored(display: *mut gdk::ffi::GdkDisplay);
 }
@@ -129,10 +132,47 @@ fn a_destroyed_window_that_changes_is_survived() -> Result<(), Failed> {
     Ok(())
 }
 
+fn libx11<T: Copy>(name: &CStr) -> Result<T, Failed> {
+    // SAFETY: dlsym with RTLD_DEFAULT and a NUL-terminated name.
+    let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    if found.is_null() {
+        return Err(format!("{name:?} not found").into());
+    }
+    // SAFETY: the caller names the function's own signature as T.
+    Ok(unsafe { std::mem::transmute_copy(&found) })
+}
+
+/// A pixmap made for a window that is already gone is never created, so
+/// freeing it afterwards names a pixmap the server does not have.
+fn a_pixmap_freed_after_its_window_is_destroyed_is_survived() -> Result<(), Failed> {
+    let Some((display, window)) = destroyed_window("destroyed-under-pixmap")? else {
+        return Ok(());
+    };
+    type CreatePixmap =
+        unsafe extern "C" fn(*mut c_void, c_ulong, c_uint, c_uint, c_uint) -> c_ulong;
+    type FreePixmap = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
+    type Sync = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    let create: CreatePixmap = libx11(c"XCreatePixmap")?;
+    let free: FreePixmap = libx11(c"XFreePixmap")?;
+    let sync: Sync = libx11(c"XSync")?;
+    let surface = window.surface().ok_or("no surface")?;
+    // SAFETY: the running X11 display and its surface; the pixmap is the
+    // one requested here, freed once.
+    unsafe {
+        let xdisplay = gdk_x11_display_get_xdisplay(display.to_glib_none().0);
+        let xid = gdk_x11_surface_get_xid(surface.to_glib_none().0);
+        let pixmap = create(xdisplay, xid, 1, 1, 24);
+        free(xdisplay, pixmap);
+        sync(xdisplay, 0);
+    }
+    run_a_while();
+    Ok(())
+}
+
 fn main() {
     let mut arguments = Arguments::from_args();
     arguments.test_threads = Some(1);
-    let tests: [(&str, Test); 4] = [
+    let tests: [(&str, Test); 5] = [
         (
             "a_window_destroyed_by_another_program_is_survived",
             a_window_destroyed_by_another_program_is_survived,
@@ -148,6 +188,10 @@ fn main() {
         (
             "a_destroyed_window_that_changes_is_survived",
             a_destroyed_window_that_changes_is_survived,
+        ),
+        (
+            "a_pixmap_freed_after_its_window_is_destroyed_is_survived",
+            a_pixmap_freed_after_its_window_is_destroyed_is_survived,
         ),
     ];
     if arguments.list {
