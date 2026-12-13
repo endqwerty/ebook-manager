@@ -167,6 +167,10 @@ pub fn serve(
         held: None,
     };
     let mut cached_strip = None;
+    let open_delay = std::env::var("EBOOK_BROWSE_OPEN_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(std::time::Duration::from_millis);
     for request in requests {
         let reply = match request {
             Request::Open {
@@ -297,6 +301,10 @@ pub fn serve(
                 Reply::Ids { tag, ids }
             }
         };
+        if let (Reply::Opened { .. }, Some(delay)) = (&reply, open_delay) {
+            eprintln!("browse-open-delay");
+            std::thread::sleep(delay);
+        }
         if replies.send_blocking(reply).is_err() {
             return;
         }
