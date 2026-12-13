@@ -176,6 +176,16 @@ def first_row_titles(body, number):
     return [title for bounds, (title, _), _ in rows if bounds.y == rows[0][0].y]
 
 
+def wait_for_titles(body, number):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        now = first_row_titles(body, number)
+        if now:
+            return now
+        time.sleep(POLL)
+    raise AssertionError(f"view {number} showed no titles")
+
+
 def wait_for_scroll(body, number, before, *, first_only=False):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -810,8 +820,7 @@ def run(binary, fixture, root):
                 # Turn the wheel over the first column, beside the import
                 # window, while the import runs.
                 body = expect_view(1)
-                before = first_row_titles(body, 1)
-                assert before, "the grid had no visible titles before the wheel event"
+                before = wait_for_titles(body, 1)
                 smoke.xd("mousemove", "--window", wid, 60, 400, "click", "--repeat", 24, "--delay", 12, 5)
                 wait_for_scroll(body, 1, before, first_only=True)
                 wait_for_wheel_stop(body)
