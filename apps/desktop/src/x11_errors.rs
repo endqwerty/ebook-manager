@@ -1,5 +1,5 @@
-//! Keep an X error about one of the app's own windows, destroyed by another
-//! program, from ending the app.
+//! Keep the X errors a window destroyed by another program leaves behind
+//! from ending the app.
 //!
 //! When another client destroys one of our toplevel X windows, GTK can still
 //! paint it or set a property on it before GDK reads the destroy notice. The
@@ -19,10 +19,12 @@
 //! module's filter passes errors on to, and the filter stays in front of it.
 //! [`interposed`] says whether that holds.
 //!
-//! Two limits remain. Inside a GDK error trap, a request about one of these
-//! destroyed windows now counts as succeeded, because the filter takes the
-//! error before GDK can match it to the trap; the window is gone and GDK
-//! handles its destroy notice soon after. And a library that looks up libX11's own
+//! Three limits remain. Inside a GDK error trap, a request about one of these
+//! destroyed windows, or a free of a pixmap that does not exist, now counts
+//! as succeeded, because the filter takes the error before GDK can match it
+//! to the trap; the window is gone and GDK handles its destroy notice soon
+//! after. The pixmap rule names no window, so it holds for every X
+//! connection in the process. And a library that looks up libX11's own
 //! function by name and calls it directly would replace the filter until the
 //! next call here; none that the app loads does.
 //!
@@ -144,11 +146,15 @@ unsafe extern "C" fn filter(display: *mut c_void, event: *mut XErrorEvent) -> c_
             (*event).resource,
         )
     };
-    let mine = OURS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-        .is_some_and(|ours| ignored(code, request, resource, ours));
+    let mine = {
+        let ours = OURS.lock().unwrap_or_else(|p| p.into_inner());
+        ignored(
+            code,
+            request,
+            resource,
+            ours.as_ref().unwrap_or(&HashSet::new()),
+        )
+    };
     if mine {
         return 0;
     }
