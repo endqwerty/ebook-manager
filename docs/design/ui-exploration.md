@@ -80,8 +80,10 @@ needs.
    `smoke.py` already builds: a readable one, one that cannot be opened and
    the locked ones. Exports go to a separate empty folder, never the import
    folder. The settings file starts the seed's choice of view, the shelf in
-   half of runs. Setup ends when the import report closes, and the run's
-   clock starts there.
+   half of runs. Setup ends when the import report has closed and every
+   held view is shown (see [Reading the screen](#reading-the-screen)), and
+   the run's clock starts there. The import's refreshes are opens like any
+   other, so they are held too.
 2. **Delay.** The seed picks the open delay for the whole run: none, 600 ms
    or 6,000 ms, a third of runs each, unless `--delay` names one. The long
    one outlasts two actions, so an action can land inside the gap and a
@@ -107,7 +109,10 @@ Checks are different. The driver tails the app's output for
 `browse-open-delay`, and a view is **shown** once the open delay plus 1
 second has passed since the last such line. A property that presses a key or
 reads focus first waits until every held view is shown, so it sees the
-state the reader would be left in, not one the app is about to repair. A run whose screen does not settle within 2 seconds three steps in a
+state the reader would be left in, not one the app is about to repair. When
+that deadline comes, the driver reads the output again and, if a new line
+has appeared, waits again: an open queued behind a held one prints its line
+only once the first hold ends. A run whose screen does not settle within 2 seconds three steps in a
 row fails "the screen settles", because a screen that keeps changing hides
 other failures.
 
@@ -126,7 +131,9 @@ rare by chance:
 | File chooser titled "Choose a folder of EPUBs" | The import folder, an empty folder, cancel |
 | File chooser titled "Choose an export folder" | The export folder, cancel |
 
-"Open and destroy" is one compound action: Return on a book, then, after 0
+"Open and destroy" is offered only when the focused book is one the app
+tries to open: not a locked book, which shows an alert instead. It is one
+compound action: Return on that book, then, after 0
 to 300 ms, destroying the library window. The two never have a settle wait
 between them, which is the order
 [#140](https://github.com/endqwerty/ebook-manager/issues/140) needed.
@@ -150,7 +157,7 @@ add, which scroll the view back to the top.
 |---|---|---|
 | No crash | After every step | No new `coredumpctl` record at all (sandboxed web processes have process IDs the driver cannot match), and the app did not end by a signal |
 | Ends only when asked | After every step | The app is running, or it exited 0 right after Ctrl+W, Ctrl+Q or destroying the library window |
-| No X error and no GTK critical | After every step | Nothing in the app's output since the last step fails the patterns of `smoke.check_diagnostics`. The driver keeps its own offset into the log, because that function scans the whole file. Each window destruction runs inside `expected_output` with `smoke.DESTROYED_WINDOW_WARNING`, and a failure matched as a known bug is added to `smoke.EXPECTED`, so the final check in `smoke.desktop` does not fail on it |
+| No X error and no GTK critical | After every step | Nothing in the app's output since the last step fails the patterns of `smoke.check_diagnostics`. The driver keeps its own offset into the log, because that function scans the whole file, and `smoke.py` moves its two patterns out of the function so both can use them. Each window destruction runs inside `expected_output` with `smoke.DESTROYED_WINDOW_WARNING`, and a failure matched as a known bug is added to `smoke.EXPECTED`, so the final check in `smoke.desktop` does not fail on it |
 | Keys reach the books | After a step that leaves the library active with the search closed, when no book cell shows focus, once every held view is shown | The driver presses Home and records it as a check press. A book cell must show focus within 2 seconds, unless the view says it has no books |
 | Focus is visible | After an arrow, Home, End or Page key in the grid, list or table view, once every held view is shown | The focused book's bounds lie inside the scrolled area |
 | Menu opens a menu | After Menu with a book focused | A menu appears within 2 seconds |
@@ -204,8 +211,11 @@ Ubuntu runner, for 20 minutes, with the seed taken from the run number. It
 installs `check.yml`'s packages plus `systemd-coredump`, and fails at once
 unless `/proc/sys/kernel/core_pattern` then names `systemd-coredump`, so
 crashes of every process are recorded. A manual run takes `workflow_dispatch`
-inputs for the seeds, the minutes per run and the open delay, and can be
-dispatched on any branch. It builds the app with `make install` and the fixture
+inputs for the seeds, the minutes per run and the open delay, and a run can
+be started on any branch. GitHub starts manual runs only for a workflow that
+is on the default branch, so `explore.yml` lands on `main` first with its
+schedule turned off, and the schedule is turned on after the checks below
+pass. It builds the app with `make install` and the fixture
 with `cargo build --release --locked -p ebook-library --features fixture --bin
 fixture`, as `check.yml` does. It uploads failure records as an artifact kept
 7 days. The records hold only generated books, so they are safe in a public
