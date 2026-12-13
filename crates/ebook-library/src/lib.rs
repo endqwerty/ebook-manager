@@ -147,7 +147,7 @@ fn digest(r: &mut impl Read) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-/// A process forking a child holds a copy of every open lock until the child
+/// A forked child holds a copy of every lock its parent had open until it
 /// execs, which on macOS waits for a loop over every descriptor number.
 fn take_lock(lock: &File) -> std::result::Result<(), fs::TryLockError> {
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
