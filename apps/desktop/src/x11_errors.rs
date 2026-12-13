@@ -5,8 +5,11 @@
 //! paint it or set a property on it before GDK reads the destroy notice. The
 //! server answers that request with `BadWindow` or `BadDrawable`, and GDK
 //! ends the process with status 1. Such an error names a window that is
-//! already gone, so nothing is lost by ignoring it. Every other error goes
-//! to the handler that was asked for, as before.
+//! already gone, so nothing is lost by ignoring it. A pixmap asked for on
+//! such a window is never made, and freeing it later gives `BadPixmap`; a
+//! free of a pixmap that does not exist leaves nothing behind either, so
+//! that error is ignored too. Every other error goes to the handler that
+//! was asked for, as before.
 //!
 //! GDK installs its own handler again each time it opens an error trap, and
 //! that handler ends the process for any error outside the trap. So the
@@ -37,6 +40,8 @@ use std::sync::{Mutex, OnceLock};
 
 const BAD_WINDOW: c_uchar = 3;
 const BAD_DRAWABLE: c_uchar = 9;
+const BAD_PIXMAP: c_uchar = 4;
+const FREE_PIXMAP: c_uchar = 54;
 
 #[repr(C)]
 pub struct XErrorEvent {
@@ -118,19 +123,32 @@ pub unsafe extern "C" fn XSetErrorHandler(handler: Option<Handler>) -> Option<Ha
     as_handler(previous).or_else(|| as_handler(default))
 }
 
-/// Whether an error is one only a window destroyed by another program gives.
-fn ignored(error_code: c_uchar, resource: c_ulong, ours: &HashSet<c_ulong>) -> bool {
-    matches!(error_code, BAD_WINDOW | BAD_DRAWABLE) && ours.contains(&resource)
+/// Whether an error is one only a window destroyed by another program gives,
+/// or a free of a pixmap that was never made.
+fn ignored(
+    error_code: c_uchar,
+    request_code: c_uchar,
+    resource: c_ulong,
+    ours: &HashSet<c_ulong>,
+) -> bool {
+    (matches!(error_code, BAD_WINDOW | BAD_DRAWABLE) && ours.contains(&resource))
+        || (error_code == BAD_PIXMAP && request_code == FREE_PIXMAP)
 }
 
 unsafe extern "C" fn filter(display: *mut c_void, event: *mut XErrorEvent) -> c_int {
     // SAFETY: Xlib passes a valid event for the duration of the call.
-    let (code, resource) = unsafe { ((*event).error_code, (*event).resource) };
+    let (code, request, resource) = unsafe {
+        (
+            (*event).error_code,
+            (*event).request_code,
+            (*event).resource,
+        )
+    };
     let mine = OURS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .is_some_and(|ours| ignored(code, resource, ours));
+        .is_some_and(|ours| ignored(code, request, resource, ours));
     if mine {
         return 0;
     }
@@ -204,18 +222,26 @@ pub fn install(display: &gdk::Display) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAD_DRAWABLE, BAD_WINDOW, ignored, interposed};
+    use super::{BAD_DRAWABLE, BAD_PIXMAP, BAD_WINDOW, FREE_PIXMAP, ignored, interposed};
     use std::collections::HashSet;
 
     #[test]
     fn only_lost_windows_of_our_own_are_ignored() {
         let ours = HashSet::from([0x600005]);
-        assert!(ignored(BAD_WINDOW, 0x600005, &ours));
-        assert!(ignored(BAD_DRAWABLE, 0x600005, &ours));
-        assert!(!ignored(BAD_WINDOW, 0x600006, &ours));
+        assert!(ignored(BAD_WINDOW, 18, 0x600005, &ours));
+        assert!(ignored(BAD_DRAWABLE, 70, 0x600005, &ours));
+        assert!(!ignored(BAD_WINDOW, 18, 0x600006, &ours));
         for other in [8, 11, 2] {
-            assert!(!ignored(other, 0x600005, &ours));
+            assert!(!ignored(other, 18, 0x600005, &ours));
         }
+    }
+
+    #[test]
+    fn only_a_pixmap_free_is_forgiven_its_missing_pixmap() {
+        let ours = HashSet::new();
+        assert!(ignored(BAD_PIXMAP, FREE_PIXMAP, 0x600009, &ours));
+        assert!(!ignored(BAD_PIXMAP, 62, 0x600009, &ours));
+        assert!(!ignored(BAD_DRAWABLE, FREE_PIXMAP, 0x600009, &ours));
     }
 
     #[test]
